@@ -218,18 +218,42 @@
         // 목록에 없는 이름(목록에서 빠진 옛 담당자)이 행에 남아 있으면 그 칸도 그린다 — 안 그리면 그 금액이 그래프에서 사라진다
         const names = [...totalProgressState.managers];
         [...construction.buckets.keys(), ...settlement.buckets.keys()].forEach((n) => { if (n && !names.includes(n)) names.push(n); });
-        // 옛 미지정 행이 남아 있을 때만 그 칸을 그린다(관리자 화면에서 지정하면 사라진다) — 안 그리면 그 금액이 합계에서 빠진다
-        if (construction.buckets.has('') || settlement.buckets.has('')) names.push('');
 
         const rowsHtml = names.map((name, idx) => {
             // MANAGER_STYLE 에 없는 새 담당자(관리자 화면에서 추가)는 회색이면 구분이 안 되므로 예비 색을 순서대로 준다
-            const color = !name ? '#aab8c6' : (MANAGER_STYLE[name] ? MANAGER_STYLE[name].color : EXTRA_MANAGER_COLORS[idx % EXTRA_MANAGER_COLORS.length]);
-            return `<div class="mgr-row${name ? '' : ' unassigned'}">` +
-                `<div class="mgr-name"><i style="background:${color}"></i>${escapeHtml(name || '담당 미지정')}</div>` +
+            const color = MANAGER_STYLE[name] ? MANAGER_STYLE[name].color : EXTRA_MANAGER_COLORS[idx % EXTRA_MANAGER_COLORS.length];
+            return `<div class="mgr-row">` +
+                `<div class="mgr-name"><i style="background:${color}"></i>${escapeHtml(name)}</div>` +
                 buildManagerLineHtml('construction', '시공', cell(construction.buckets, name, totalProgressState.breakdown), name) +
                 (showSettle ? buildManagerLineHtml('settlement', '정산', cell(settlement.buckets, name, totalProgressState.settlement), name) : '') +
                 `</div>`;
         }).join('');
+
+        // '' = 담당 미지정(ERP에서 담당이 안 붙은 실적, 또는 담당 칸이 생기기 전의 옛 목표 행). 미지정 행이 있을 때만 그린다 —
+        // 안 그리면 그 금액이 합계에서 빠진다(ERP에서 담당을 지정하면 저절로 사라진다).
+        // 칸이 아니라 막대 없는 한 줄인 이유: 담당자 칸과 같은 모양이면 담당자가 한 명 더 있는 것처럼 보이고, 목표가 없어 막대도 늘 비어 있었다(2026-11-27).
+        // 숫자는 담당자 칸과 같은 속성(scope=manager, mgr='')으로 누른다 — 상세 팝업 경로를 새로 만들지 않는다.
+        const unassignedScope = 'data-tp-scope="manager" data-tp-mgr=""';
+        const unassignedPart = (kindClass, label, open, map, actualSrc) => {
+            if (!map.has('')) return '';
+            const c = cell(map, '', actualSrc);
+            const actualText = c.actualThousand === null
+                ? '<b>-</b>'
+                : `<span class="tp-clickable" role="button" tabindex="0" data-tp-open="${open}" ${unassignedScope}><b>${fmt(c.actualThousand)}</b></span>`;
+            // 옛 목표 행(담당 빈칸)이 남아 있으면 그 목표도 보여준다 — 안 보이면 도넛 목표 합과 담당자 목표 합이 어긋난다
+            const targetText = c.targetThousand
+                ? ` / <span class="tp-clickable" role="button" tabindex="0" data-tp-open="target-${kindClass}" ${unassignedScope}>${fmt(c.targetThousand)}</span>`
+                : '';
+            return `<span>${label} ${actualText}${targetText}</span>`;
+        };
+        const unassignedParts = unassignedPart('construction', '시공', 'actual', construction.buckets, totalProgressState.breakdown) +
+            (showSettle ? unassignedPart('settlement', '정산', 'settlement', settlement.buckets, totalProgressState.settlement) : '');
+        const unassignedHasTarget = cell(construction.buckets, '', null).targetThousand > 0 ||
+            (showSettle && cell(settlement.buckets, '', null).targetThousand > 0);
+        const unassignedHtml = unassignedParts
+            ? `<div class="mgr-unplanned unassigned"><span class="mgr-name-sm"><i class="mgr-dot"></i>담당 미지정</span>` + unassignedParts +
+                (unassignedHasTarget ? '' : '<span class="text-muted">목표 없는 공사</span>') + `</div>`
+            : '';
 
         // 계획외: 목표 행이 없는 공사의 실적. %는 없고 금액만 — 이 줄이 있어야 담당자 칸들의 합이 도넛 숫자와 같아진다
         // 누르면 담당도 목표도 없는 공사만 모은 상세가 뜬다 — 관리자 화면에서 누구에게 지정할지 고를 때 보는 목록
@@ -248,7 +272,7 @@
             ? `<div class="mgr-unplanned"><span class="mgr-name-sm">계획외 실적</span>` + unplannedParts +
                 `<span class="text-muted">목표에 없는 공사</span></div>`
             : '';
-        listEl.innerHTML = rowsHtml + unplannedHtml;
+        listEl.innerHTML = rowsHtml + unassignedHtml + unplannedHtml;
     }
 
     // 캡션의 ' / 목표천원' 조각. 누르면 그 종류의 목표 상세가 열린다.
