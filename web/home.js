@@ -56,7 +56,16 @@
     //   grid       : buildYearGrid 결과. null = 아직 한 번도 못 받음
     //   error      : 첫 로드 실패 문구(표 대신 보임) / staleSince : 갱신 실패 시각(직전 표 유지 + 한 줄)
     //   seq        : 늦게 온 응답이 새 응답을 덮지 않게
-    const yearTableState = { year: '', requested: '', grid: null, error: '', staleSince: '', seq: 0 };
+    //   raw        : grid 를 만든 응답 원본 { year, kpiMonths, cfgMonths, managers, receivedAt } — 도넛 ‹ › 지난달 보기가 여기서 그 달을 꺼낸다.
+    //                grid 와 같은 조건(성공한 응답)에서만 바뀐다 — 지난달 도넛과 표의 그 달 칸이 같은 응답에서 나오게
+    const yearTableState = { year: '', requested: '', grid: null, raw: null, error: '', staleSince: '', seq: 0 };
+    // 도넛·담당자·상세 팝업이 지금 보는 달(2026-12-03 ‹ ›). '' = 이번 달(60초 갱신 상태 totalProgressState),
+    // 'YYYY-MM' = 연간 응답(yearTableState.raw)에서 꺼낸 지난달. since = 마지막으로 ‹ › 를 누른 시각(자동 복귀 기준)
+    const monthViewState = { month: '', since: 0 };
+    // 지난달에 둔 채 자리를 뜨면 전자칠판에 틀린 달이 경고 없이 떠 있다 — 마지막 조작 5분 뒤 이번 달로 돌아간다(60초 갱신 때 검사)
+    const MONTH_VIEW_RETURN_MS = 5 * 60 * 1000;
+    // 지난달 상태 한 벌 캐시 — 그리기 한 번에 shownState() 를 수십 번 부르므로 raw·달이 같으면 다시 만들지 않는다
+    let pastStateCache = { raw: null, month: '', state: null };
     // 목표 상세 팝업이 지금 보여주는 종류(시공/정산). 정렬 상태는 tableSortState 에 따로 둔다.
     // 지금 targets 가 어느 달의 목표인지. 목표 조회가 실패했을 때 다른 달 목표를 남겨 두지 않으려고 기억한다
     let targetsMonth = '';
@@ -109,7 +118,107 @@
         }
     }
 
+    // ══════════ 도넛 ‹ › 지난달 보기 (2026-12-03, A안) ══════════
+    // 새 요청 없이 이미 받아 둔 연간 응답에서 그 달을 꺼낸다 — 지난달 도넛·담당자·팝업이 연간 표의 그 달 칸과 같은 응답에서 나온다.
+    // 대가: 올해 안에서만 이동(1월엔 작년 12월 못 봄), 지난달 숫자는 5분 주기.
+
+    // 도넛·담당자·팝업이 읽는 상태. 지난달을 보는 중이면 연간 원본으로 만든 같은 모양의 객체, 아니면 60초 live 상태.
+    // 읽는 곳만 이걸 거친다 — 쓰는 곳(apply*·reset*·loadTotalProgressHome)은 계속 live 상태에만 쓴다.
+    function shownState() {
+        if (!monthViewState.month) return totalProgressState;
+        return buildPastMonthState(monthViewState.month) || totalProgressState;
+    }
+
+    // 연간 원본의 한 달을 totalProgressState 와 같은 모양으로. 규칙은 다시 쓰지 않는다 — 같은 normalize* 를 거친다.
+    // 그 달 시공 실적이 없으면(미래·실패) null — 그 달로는 못 간다
+    function buildPastMonthState(month) {
+        const raw = yearTableState.raw;
+        if (!raw) return null;
+        if (pastStateCache.raw === raw && pastStateCache.month === month) return pastStateCache.state;
+        const i = raw.kpiMonths.findIndex((km) => km && km.month === month);
+        const km = i >= 0 ? raw.kpiMonths[i] : null;
+        const split = km && km['상태'] !== '미래' && km.split && typeof km.split === 'object' ? km.split : null;
+        const breakdown = normalizeBreakdown(split && split.construction);
+        const cfgMonth = i >= 0 ? raw.cfgMonths[i] || {} : {};
+        const state = !breakdown ? null : {
+            label: `${Number(month.slice(5, 7))}월`,
+            totalProgress: 0,
+            actualAmountThousand: breakdown.totalThousand,
+            actualFromErp: true,
+            actualDetailText: '',
+            updatedAt: raw.receivedAt,
+            // 이번 달(60초)과 갱신 주기가 다르다는 걸 최신화 줄에서 말한다
+            sourceLabel: '(ERP·연간 표)',
+            breakdown,
+            settlement: normalizeSettlement(split.settlement),
+            settlementEnabled: true,
+            erpMonth: month,
+            periodFrom: toDateStrings([split.from])[0] || '',
+            periodTo: toDateStrings([split.to])[0] || '',
+            targets: normalizeTargets(cfgMonth.targets),
+            managers: raw.managers,
+            unplannedOwner: toUnplannedOwner(cfgMonth.unplannedAssignments),
+        };
+        pastStateCache = { raw, month, state };
+        return state;
+    }
+
+    // ‹ › 로 갈 수 있는 달: [올해 지난 달들(시공 실적 있는 달만)..., ''(이번 달)].
+    // 연간 원본의 해가 이번 달의 해와 다르면(새해 첫 날 연간 표 갱신 전) 지난달은 없다 — 작년 11월이 '올해 11월'로 보이지 않게
+    function monthNavList() {
+        const raw = yearTableState.raw;
+        const live = totalProgressState.erpMonth;
+        if (!raw || !live || raw.year !== live.slice(0, 4)) return [''];
+        const past = raw.kpiMonths
+            .filter((km) => km && km.month < live && km['상태'] !== '미래' &&
+                km.split && km.split.construction && Array.isArray(km.split.construction.rows))
+            .map((km) => km.month);
+        return [...past, ''];
+    }
+
+    function moveMonthView(step) {
+        const list = monthNavList();
+        const next = list[list.indexOf(monthViewState.month) + step];
+        if (next === undefined) return;
+        monthViewState.month = next;
+        monthViewState.since = Date.now();
+        renderTotalProgressChartHome();
+    }
+
+    function isProgressModalOpen() {
+        return ['progressActualModal', 'progressSettlementModal', 'progressTargetModal']
+            .some((id) => { const el = document.getElementById(id); return !!el && el.classList.contains('show'); });
+    }
+
+    // 60초 갱신 때 부른다. 상세 팝업이 열려 있으면 복귀를 미룬다 — 팝업은 연 순간의 달로 그려져 있어,
+    // 뒤의 도넛만 이번 달로 바뀌면 팝업 제목의 달과 뒤 화면의 달이 갈린다. 닫힌 뒤 다음 갱신(최대 60초)에 돌아간다
+    function checkMonthViewReturn() {
+        if (!monthViewState.month) return;
+        if (Date.now() - monthViewState.since < MONTH_VIEW_RETURN_MS) return;
+        if (isProgressModalOpen()) return;
+        monthViewState.month = '';
+    }
+
+    function renderMonthNav() {
+        const list = monthNavList();
+        const idx = list.indexOf(monthViewState.month);
+        const prev = document.getElementById('tpMonthPrev');
+        const next = document.getElementById('tpMonthNext');
+        const back = document.getElementById('tpMonthBack');
+        if (prev) prev.disabled = idx <= 0;
+        if (next) next.disabled = !monthViewState.month;
+        // 표시 없이 다른 달 숫자가 뜨지 않게 — 지난달이면 제목 옆에 늘 이 단추가 보인다(누르면 이번 달로)
+        if (back) {
+            back.style.display = monthViewState.month ? '' : 'none';
+            // 몇 달 전이든 '지난달'로 읽히지 않게 보는 달을 그대로 적는다(게이트 3 리뷰 4)
+            if (monthViewState.month) back.textContent = `${Number(monthViewState.month.slice(5, 7))}월 보는 중 · 이번 달로`;
+        }
+    }
+
     function renderTotalProgressChartHome() {
+        // 보던 지난달이 더는 갈 수 없는 달이면(새해·연간 표 실패·이번 달이 대체값) 이번 달로 — 다른 달 숫자를 남기지 않는다
+        if (monthViewState.month && !monthNavList().includes(monthViewState.month)) monthViewState.month = '';
+        renderMonthNav();
         const percent = getTotalProgressPercent();
         const settle = getSettlementPercent();
         const donutEl = document.getElementById('totalProgressDonut');
@@ -120,11 +229,11 @@
         const amtEl = document.getElementById('totalProgressAmount');
         const titleEl = document.getElementById('totalProgressTitle');
         if (!donutEl || !valueEl) return;
-        const label = totalProgressState.label || '6월';
+        const label = shownState().label || '6월';
         if (titleEl) titleEl.textContent = `${label} 총 공정률`;
         // 못 받음(targets=null)과 목표 미등록(행 0개)은 캡션과 같은 말로 구분한다 — 고칠 곳이 다르다.
         // 도넛 가운데는 좁아서 '목표 미등록' 대신 '미등록'으로 줄인다(캡션에 전체 문구가 있다).
-        const noTargetText = !totalProgressState.targets ? '-' : '미등록';
+        const noTargetText = !shownState().targets ? '-' : '미등록';
         donutEl.style.setProperty('--progress', String(percent === null ? 0 : Math.min(100, percent)));
         valueEl.textContent = percent === null ? noTargetText : `${percent}%`;
 
@@ -139,16 +248,16 @@
                 : settle.state === 'notarget' ? '미등록' : '-';
         }
         if (amtEl) {
-            const detailHtml = totalProgressState.actualDetailText
-                ? `<br><span style="font-size:0.74rem;color:#7a8fa3;font-weight:500;white-space:nowrap;">${escapeHtml(totalProgressState.actualDetailText)}</span>`
+            const detailHtml = shownState().actualDetailText
+                ? `<br><span style="font-size:0.74rem;color:#7a8fa3;font-weight:500;white-space:nowrap;">${escapeHtml(shownState().actualDetailText)}</span>`
                 : '';
-            const sourceText = totalProgressState.sourceLabel ? ` ${totalProgressState.sourceLabel}` : '';
+            const sourceText = shownState().sourceLabel ? ` ${shownState().sourceLabel}` : '';
             // ERP에서 시공 실적을 받았을 때만 '시공 실적'이라 부른다 — 대체값은 무엇의 합인지 보장할 수 없다
-            const actualLabel = totalProgressState.actualFromErp ? '시공' : '실적';
+            const actualLabel = shownState().actualFromErp ? '시공' : '실적';
             // 정산은 시공과 더하는 숫자가 아니다(대부분 이미 시공으로 잡힌 일의 청구) — 별도 줄로만 보여준다
             let settlementHtml = '';
-            if (totalProgressState.settlementEnabled) {
-                const s = totalProgressState.settlement;
+            if (shownState().settlementEnabled) {
+                const s = shownState().settlement;
                 settlementHtml = s
                     ? `<br><span class="tp-clickable" role="button" tabindex="0" data-tp-open="settlement">` +
                           `정산 <b>${Number(s.totalThousand).toLocaleString('ko-KR')}</b></span>` +
@@ -158,11 +267,11 @@
             // 목표는 자기 실적 바로 뒤에 '/ 목표'로 붙인다 — 목표를 별도 줄로 두면 바로 위 줄의 목표처럼 읽힌다
             amtEl.innerHTML =
                 `<span class="tp-clickable" role="button" tabindex="0" data-tp-open="actual">` +
-                    `${actualLabel} <b>${Number(totalProgressState.actualAmountThousand || 0).toLocaleString('ko-KR')}</b></span>` +
+                    `${actualLabel} <b>${Number(shownState().actualAmountThousand || 0).toLocaleString('ko-KR')}</b></span>` +
                 buildTargetFractionHtml('construction') +
                 detailHtml +
                 settlementHtml +
-                `<br><span style="font-size:0.71rem;color:#aab8c6;white-space:nowrap;">최신화${sourceText} ${escapeHtml(totalProgressState.updatedAt)}</span>`;
+                `<br><span style="font-size:0.71rem;color:#aab8c6;white-space:nowrap;">최신화${sourceText} ${escapeHtml(shownState().updatedAt)}</span>`;
         }
         // 담당자 그래프는 도넛과 같은 상태(targets·breakdown·settlement)에서 그린다 — 도넛이 다시 그려질 때 항상 같이.
         // 연간 표는 여기서 그리지 않는다 — 표는 5분 데이터로만 다시 그린다(60초 도넛 갱신이 표를 건드리지 않게)
@@ -198,7 +307,7 @@
     function renderManagerProgressHome() {
         const listEl = document.getElementById('managerProgressList');
         if (!listEl) return;
-        const t = totalProgressState.targets;
+        const t = shownState().targets;
         if (!t) {
             listEl.innerHTML = '<div class="text-muted small">목표를 불러오지 못했습니다.</div>';
             return;
@@ -209,14 +318,14 @@
         }
         // 대체값 화면(ERP 시공 실적 없음)에선 breakdown 이 null — 실적 '-'로 목표만 보여준다
         const construction = getManagerProgress('construction');
-        const showSettle = totalProgressState.settlementEnabled;
+        const showSettle = shownState().settlementEnabled;
         const settlement = getManagerProgress('settlement');
         const empty = (actual) => ({ targetThousand: 0, actualThousand: actual ? 0 : null });
         const cell = (map, name, actual) => map.get(name) || empty(actual);
         const fmt = (n) => Number(n).toLocaleString('ko-KR');
 
         // 목록에 없는 이름(목록에서 빠진 옛 담당자)이 행에 남아 있으면 그 칸도 그린다 — 안 그리면 그 금액이 그래프에서 사라진다
-        const names = [...totalProgressState.managers];
+        const names = [...shownState().managers];
         [...construction.buckets.keys(), ...settlement.buckets.keys()].forEach((n) => { if (n && !names.includes(n)) names.push(n); });
 
         const rowsHtml = names.map((name, idx) => {
@@ -224,8 +333,8 @@
             const color = MANAGER_STYLE[name] ? MANAGER_STYLE[name].color : EXTRA_MANAGER_COLORS[idx % EXTRA_MANAGER_COLORS.length];
             return `<div class="mgr-row">` +
                 `<div class="mgr-name"><i style="background:${color}"></i>${escapeHtml(name)}</div>` +
-                buildManagerLineHtml('construction', '시공', cell(construction.buckets, name, totalProgressState.breakdown), name) +
-                (showSettle ? buildManagerLineHtml('settlement', '정산', cell(settlement.buckets, name, totalProgressState.settlement), name) : '') +
+                buildManagerLineHtml('construction', '시공', cell(construction.buckets, name, shownState().breakdown), name) +
+                (showSettle ? buildManagerLineHtml('settlement', '정산', cell(settlement.buckets, name, shownState().settlement), name) : '') +
                 `</div>`;
         }).join('');
 
@@ -246,8 +355,8 @@
                 : '';
             return `<span>${label} ${actualText}${targetText}</span>`;
         };
-        const unassignedParts = unassignedPart('construction', '시공', 'actual', construction.buckets, totalProgressState.breakdown) +
-            (showSettle ? unassignedPart('settlement', '정산', 'settlement', settlement.buckets, totalProgressState.settlement) : '');
+        const unassignedParts = unassignedPart('construction', '시공', 'actual', construction.buckets, shownState().breakdown) +
+            (showSettle ? unassignedPart('settlement', '정산', 'settlement', settlement.buckets, shownState().settlement) : '');
         const unassignedHasTarget = cell(construction.buckets, '', null).targetThousand > 0 ||
             (showSettle && cell(settlement.buckets, '', null).targetThousand > 0);
         const unassignedHtml = unassignedParts
@@ -262,9 +371,9 @@
             : `<span class="tp-clickable" role="button" tabindex="0" data-tp-open="${open}" data-tp-scope="unplanned">${label} <b>${fmt(v)}</b></span>`);
         // 행이 전부 ERP 담당을 달고 오면 그 종류의 계획외는 구조상 늘 0이다 — '0'을 그리면 "목표에 없는 공사가 없다"로 읽히니 칸째 뺀다.
         // (옛 ERP 이거나 담당을 버린 행이 하나라도 있으면 옛 규칙이 살아 있으므로 그린다)
-        const breakdownRows = totalProgressState.breakdown ? totalProgressState.breakdown.rows : [];
+        const breakdownRows = shownState().breakdown ? shownState().breakdown.rows : [];
         const constructionByErp = breakdownRows.length > 0 && breakdownRows.every((r) => Array.isArray(r.managers));
-        const settlementRows = totalProgressState.settlement ? totalProgressState.settlement.rows : [];
+        const settlementRows = shownState().settlement ? shownState().settlement.rows : [];
         const settlementByErp = settlementRows.length > 0 && settlementRows.every((r) => typeof r.manager === 'string');
         const unplannedParts = (constructionByErp ? '' : unplanned('actual', '시공', construction.unplannedThousand)) +
             (showSettle && !settlementByErp ? unplanned('settlement', '정산', settlement.unplannedThousand) : '');
@@ -278,7 +387,7 @@
     // 캡션의 ' / 목표천원' 조각. 누르면 그 종류의 목표 상세가 열린다.
     // 아직 못 받았으면 '-', 받았는데 행이 없으면 '목표 미등록' — 둘은 고칠 곳이 다르다(네트워크 vs 관리자 입력).
     function buildTargetFractionHtml(kind) {
-        const t = totalProgressState.targets;
+        const t = shownState().targets;
         let text;
         if (!t) text = '-';
         else if (!t[kind].rows.length) text = '목표 미등록';
@@ -293,7 +402,7 @@
     function formatPeriodDay(ymd) {
         const m = Number(ymd.slice(5, 7));
         const d = Number(ymd.slice(8, 10));
-        const month = totalProgressState.erpMonth;
+        const month = shownState().erpMonth;
         return month && ymd.slice(0, 7) !== month ? `${m}/${d}` : String(d);
     }
 
@@ -324,7 +433,7 @@
 
     // 팝업 부제에 붙일 집계 기간. 달력 월과 다르다는 걸 그 자리에서 말한다 — 안 그러면 ERP 홈 KPI(달력 월)와 숫자가 달라 보일 때 이유를 알 길이 없다.
     function periodSubText() {
-        const { periodFrom: from, periodTo: to } = totalProgressState;
+        const { periodFrom: from, periodTo: to } = shownState();
         if (!from || !to) return '';
         // to 는 미포함 — 마지막 날은 그 전날(일요일)이다. 날짜 산술은 UTC 자정에서만 해 기기 시간대에 흔들리지 않게 한다
         const last = new Date(`${to}T00:00:00Z`);
@@ -355,16 +464,16 @@
     }
 
     function renderProgressActualModal() {
-        const label = totalProgressState.label || '';
+        const label = shownState().label || '';
         const titleEl = document.getElementById('progressActualTitle');
         const subEl = document.getElementById('progressActualSub');
         const bodyEl = document.getElementById('progressActualBody');
         if (!bodyEl) return;
         const who = detailScopeText();
-        if (titleEl) titleEl.textContent = totalProgressState.actualFromErp ? `${label} ${who}시공 상세` : `${label} ${who}실적 상세`;
-        if (subEl) subEl.textContent = `ERP 최신화 ${totalProgressState.updatedAt || '-'}${periodSubText()}`;
+        if (titleEl) titleEl.textContent = shownState().actualFromErp ? `${label} ${who}시공 상세` : `${label} ${who}실적 상세`;
+        if (subEl) subEl.textContent = `ERP 최신화 ${shownState().updatedAt || '-'}${periodSubText()}`;
 
-        const breakdown = totalProgressState.breakdown;
+        const breakdown = shownState().breakdown;
         // 못 불러온 경우 빈 표를 띄우지 않는다 — 빈 표는 "실적이 0건"과 화면상 구분이 안 된다.
         if (!breakdown) {
             bodyEl.innerHTML = '<div class="tp-error">ERP에서 실적 상세를 불러오지 못했습니다.<br>' +
@@ -403,16 +512,16 @@
     }
 
     function renderProgressSettlementModal() {
-        const label = totalProgressState.label || '';
+        const label = shownState().label || '';
         const titleEl = document.getElementById('progressSettlementTitle');
         const subEl = document.getElementById('progressSettlementSub');
         const bodyEl = document.getElementById('progressSettlementBody');
         if (!bodyEl) return;
         const who = detailScopeText();
         if (titleEl) titleEl.textContent = `${label} ${who}정산 상세`;
-        if (subEl) subEl.textContent = `기성·준공 계산서 · ERP 최신화 ${totalProgressState.updatedAt || '-'}${periodSubText()}`;
+        if (subEl) subEl.textContent = `기성·준공 계산서 · ERP 최신화 ${shownState().updatedAt || '-'}${periodSubText()}`;
 
-        const s = totalProgressState.settlement;
+        const s = shownState().settlement;
         if (!s) {
             bodyEl.innerHTML = '<div class="tp-error">ERP에서 정산 상세를 불러오지 못했습니다.</div>';
             return;
@@ -500,7 +609,7 @@
     }
 
     function renderProgressTargetModal() {
-        const label = totalProgressState.label || '';
+        const label = shownState().label || '';
         const kind = targetModalState.kind;
         const kindText = TARGET_KIND_TEXT[kind];
         const titleEl = document.getElementById('progressTargetTitle');
@@ -509,7 +618,7 @@
         const who = detailScopeText();
         if (titleEl) titleEl.textContent = `${label} ${who}${kindText} 목표 상세`;
 
-        const t = totalProgressState.targets;
+        const t = shownState().targets;
         if (!t) {
             bodyEl.innerHTML = '<div class="tp-error">목표를 불러오지 못했습니다.</div>';
             return;
@@ -610,7 +719,7 @@
 
     // 시공 목표 총액(천원). 행이 없거나 아직 못 받았으면 null — 0 으로 돌려주면 '목표 0원'과 구분이 안 된다.
     function getConstructionTargetThousand() {
-        const t = totalProgressState.targets;
+        const t = shownState().targets;
         if (!t || !t.construction.rows.length) return null;
         return t.construction.totalThousand;
     }
@@ -623,9 +732,9 @@
     //   notarget : 정산 목표 행이 0개 → '미등록'
     //   ok       : value 에 % (시공과 같이 0~100 으로 자른다)
     function getSettlementPercent() {
-        if (!totalProgressState.settlementEnabled) return { state: 'hidden' };
-        const s = totalProgressState.settlement;
-        const t = totalProgressState.targets;
+        if (!shownState().settlementEnabled) return { state: 'hidden' };
+        const s = shownState().settlement;
+        const t = shownState().targets;
         if (!s || !t) return { state: 'nodata' };
         if (!t.settlement.rows.length) return { state: 'notarget' };
         // 100%에서 자르지 않는다 — 계획을 얼마나 넘겼는지가 다음 달 계획을 고치는 근거다(링은 100%에서 가득 찬다)
@@ -634,10 +743,10 @@
     }
 
     function getTotalProgressPercent() {
-        if (!totalProgressState.actualFromErp) {
-            return Math.max(0, Math.min(100, Number(totalProgressState.totalProgress) || 0));
+        if (!shownState().actualFromErp) {
+            return Math.max(0, Math.min(100, Number(shownState().totalProgress) || 0));
         }
-        const actual = Number(totalProgressState.actualAmountThousand);
+        const actual = Number(shownState().actualAmountThousand);
         const target = getConstructionTargetThousand();
         if (target === null || !Number.isFinite(actual)) return null;
         // 정산과 같은 이유로 100%에서 자르지 않는다. ERP 장애용 수동 공정률(위)은 사람이 넣는 값이라 0~100 그대로 둔다
@@ -867,12 +976,13 @@
     // 한 종류(시공/정산)의 담당자별 진척. 그래프와 상세 팝업이 둘 다 이 호출을 거친다 — 입력(실적 원본)이 갈리지 않게.
     // 대체값 화면(ERP 시공 실적 없음)에선 breakdown 이 null, 정산을 안 받는 화면에선 정산 실적이 null 이다.
     function getManagerProgress(kind) {
-        const t = totalProgressState.targets;
+        const st = shownState();
+        const t = st.targets;
         if (!t) return null;
         const actual = kind === 'construction'
-            ? totalProgressState.breakdown
-            : (totalProgressState.settlementEnabled ? totalProgressState.settlement : null);
-        return buildManagerProgress(t[kind], actual, totalProgressState.unplannedOwner);
+            ? st.breakdown
+            : (st.settlementEnabled ? st.settlement : null);
+        return buildManagerProgress(t[kind], actual, st.unplannedOwner);
     }
 
     // 받아오기만 한다(적용은 부른 쪽이). 실패는 { ok:false } — 400 과 503 을 화면에선 같은 '못 불러옴'으로 그린다
@@ -893,7 +1003,8 @@
     }
 
     // 실적을 먼저 받아 달을 정하고, 그 달의 목표를 받은 뒤 한 번만 그린다(새 달 실적 / 옛 달 목표가 잠깐 그려지지 않게).
-    // 도넛은 항상 이번 달이다(2026-11-13 연간 PR-4 Q1 — ‹ › 삭제). 60초마다 부른다.
+    // 이 함수가 받는 건 항상 이번 달이다(2026-11-13 연간 PR-4 Q1). 60초마다 부른다.
+    // 지난달 보기(2026-12-03)는 새 요청 없이 연간 원본에서 꺼내 그린다 — shownState() 참고
     async function loadTotalProgressHome() {
         const current = await fetchJson(ERP_MONTHLY_KPI_API);
         // 응답은 왔는데 시공 실적이 없으면 대체값, fetch 실패면 마지막 값 유지(일시 장애로 도넛이 흔들리지 않게 — 백로그 B안 범위)
@@ -907,6 +1018,8 @@
             // 같은 달이면 마지막 목표를 유지(일시 장애로 흔들리지 않게), 다른 달이면 비운다 — 다른 달 계획을 이 달 계획으로 그리지 않게
             totalProgressState.targets = null;
         }
+        // live 상태는 지난달을 보는 중에도 계속 갱신한다 — 그리기는 shownState() 라 화면은 보던 달 그대로
+        checkMonthViewReturn();
         renderTotalProgressChartHome();
 
         // 연간 표의 해는 ERP 가 정한 이번 달에서 온다(브라우저 시계로 정하지 않는다).
@@ -944,6 +1057,17 @@
         if (grid) {
             yearTableState.year = year;
             yearTableState.grid = grid;
+            const now = new Date();
+            const pad = (n) => String(n).padStart(2, '0');
+            yearTableState.raw = {
+                year,
+                kpiMonths: kpi.data.months,
+                cfgMonths: cfg.data.data.months,
+                managers: (Array.isArray(cfg.data.data.managers) ? cfg.data.data.managers : [])
+                    .map((n) => String(n || '').trim()).filter(Boolean),
+                // 연간 응답에는 updatedAt 이 없다 — 이 브라우저가 받은 시각을 지난달 화면의 '최신화'로 쓴다
+                receivedAt: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`,
+            };
             yearTableState.error = '';
             yearTableState.staleSince = '';
         } else if (yearTableState.grid) {
@@ -957,6 +1081,8 @@
             yearTableState.error = '연간 실적을 불러오지 못했습니다.';
         }
         renderYearTableHome();
+        // ‹ 를 누를 수 있는 달이 바뀌었을 수 있고(첫 로드), 지난달을 보는 중이면 그 달 숫자도 새 응답으로(5분 갱신)
+        renderTotalProgressChartHome();
     }
 
     // 응답 모양 검사 + 칸 계산. 하나라도 어긋나면 null(→ 실패로 그림) — 중계가 이미 검사하지만 12달·순서는 여기서도 본다
@@ -1372,6 +1498,10 @@
                 if (btn) toggleYearTableKind(btn.dataset.ytToggle);
             });
         }
+        const navBtn = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('click', fn); };
+        navBtn('tpMonthPrev', () => moveMonthView(-1));
+        navBtn('tpMonthNext', () => moveMonthView(1));
+        navBtn('tpMonthBack', () => { monthViewState.month = ''; renderTotalProgressChartHome(); });
         const ok = await ensureSession();
         if (!ok) return;
         updateNowLabel();

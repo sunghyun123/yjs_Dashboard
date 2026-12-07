@@ -159,6 +159,13 @@
             color: #1f3045;
         }
 
+        /* 도넛 제목 줄의 ‹ › (2026-12-03 지난달 보기). 첫 화면은 늘 이번 달이라 단추는 작고 옅게 — 가끔 쓰는 보조 수단 */
+        .tp-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+        .tp-month-btn { width: 24px; height: 24px; padding: 0; border: 1px solid #d5dfeb; border-radius: 6px; background: #fff; color: #1f3045; font-size: 1rem; line-height: 1; }
+        .tp-month-btn:disabled { opacity: 0.3; }
+        /* 지난달을 보는 중이라는 표시 겸 복귀 단추 — 눈에 띄는 색(전자칠판에서 다른 달 숫자가 아무 표시 없이 떠 있지 않게) */
+        .tp-month-back { border: 1px solid #f0b429; border-radius: 999px; background: #fff8e1; color: #8a5a00; font-size: 0.78rem; font-weight: 700; padding: 2px 10px; white-space: nowrap; }
+
         /* ── 계획/실적 표 (PR-3) ── */
         /* ── 연간 계획/실적 표 (2026-11-13 연간 PR-4) ──
            단위 백만원, 한 칸에 계획(위)/실적(아래). 머리줄·첫 열 고정(sticky).
@@ -607,7 +614,13 @@
                     <!-- 총 공정률 — 왼쪽 = 전체 도넛, 오른쪽 = 담당자별 진척(home.js renderManagerProgressHome) -->
                     <div class="home-card p-3 d-flex flex-column home-top-main">
                         <div class="d-flex justify-content-between align-items-center mb-2">
-                            <div id="totalProgressTitle" class="section-title">6월 총 공정률</div>
+                            <!-- ‹ › = 지난달 보기(home.js monthViewState, 2026-12-03). 지난달이면 '이번 달로' 단추가 늘 보인다 -->
+                            <div class="tp-title-row">
+                                <button id="tpMonthPrev" type="button" class="tp-month-btn" aria-label="이전 달" disabled>‹</button>
+                                <div id="totalProgressTitle" class="section-title">6월 총 공정률</div>
+                                <button id="tpMonthNext" type="button" class="tp-month-btn" aria-label="다음 달" disabled>›</button>
+                                <button id="tpMonthBack" type="button" class="tp-month-back" style="display:none">지난달 보는 중 · 이번 달로</button>
+                            </div>
                             <span class="badge text-bg-light border">목표 대비</span>
                         </div>
                         <div class="tp-split">
@@ -743,7 +756,7 @@
         integrity="sha384-geWF76RCwLtnZ8qwWowPQNguL3RmwHVBC9FhGdlKrxdiJJigb/j/68SIy3Te4Bkz" crossorigin="anonymous"></script>
     <script src="/dashboard.common.js?v=20260429"></script>
     <script src="/dashboard.auth.js?v=20260429"></script>
-    <script src="/home.js?v=20261127a"></script>
+    <script src="/home.js?v=20261203a"></script>
 </body>
 
 </html>
