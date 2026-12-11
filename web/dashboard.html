@@ -1059,10 +1059,12 @@
             box-shadow: inset 0 0 0 1px var(--schedule-card-ring, #e1e8f1);
         }
 
-        /* 나간 일정(그날 ERP 투입실적 있음): 왼쪽 막대·배경은 담당자 색 그대로, 테두리만 초록.
+        /* 나간 일정(그날 ERP 투입실적 있음): 배경을 연한 초록으로. 담당자는 왼쪽 막대 색(border-left, 그대로)과
+           이름 뱃지로만 구분한다(2026-12-11 배포 후 피드백 — 테두리만으로는 지저분하고 사장님은 카드 색 변경을 원함).
            선택자를 3칸으로 맞춰 바로 위 담당자 색 규칙(3칸)을 순서로 이긴다 */
         .schedule-compact-item.cat-construction.schedule-item-done {
-            box-shadow: inset 0 0 0 3px #16a34a, 0 0 0 1px #16a34a;
+            background: #dcfce7;
+            box-shadow: inset 0 0 0 1px #86efac;
         }
 
         /* ✓ 는 글자색만으로는 담당자 배경 위에서 묻혀서, 초록 동그라미에 흰 글자로 */
