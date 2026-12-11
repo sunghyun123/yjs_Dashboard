@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     ERP_MATERIALS_URL: str = "https://erp.yjsboard.com/api/materials/summary"
     # 공사 목록(자동완성): ERP 수주 테이블이 원본. 비우면 수주대장조회.xlsx 폴백으로 동작한다.
     ERP_CONSTRUCTIONS_URL: str = "https://erp.yjsboard.com/api/constructions/list"
+    # 투입일 목록(월간 계획표 '나간 일정' 판정): 같은 호스트·같은 Bearer 키
+    ERP_INPUT_DAYS_URL: str = "https://erp.yjsboard.com/api/kpi/input-days"
     ERP_DASHBOARD_API_KEY: str = ""
 
     # 예전 .env 값이 남아 있어도 기동되게 무시

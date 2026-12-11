@@ -1,10 +1,11 @@
 # app/api/erp.py
 import logging
 import re
+from datetime import date
 from typing import Any, Dict, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.core.auth import require_session
 from app.core.config import settings
@@ -408,6 +409,84 @@ async def get_materials(_session=Depends(require_session)):
     except Exception as exc:
         logger.warning("ERP materials lookup failed: %s", exc)
         raise HTTPException(status_code=503, detail="ERP materials data is unavailable.")
+
+
+def _normalize_input_days(payload: Dict[str, Any], date_from: str, date_to: str) -> Dict[str, Any]:
+    """
+    투입일 목록(2026-12-11 기획 §4-1). 원소마다 지중no·공사명·날짜만 통과시킨다(허용목록).
+    모양이 틀린 원소는 버리지 않고 ValueError → 응답 전체 503: 일부만 버리면 그 공사의 그날 칸이
+    '안 나감'으로 그려지고, 화면상 진짜 '안 나감'과 구분할 방법이 없다(조용한 절단).
+    전체가 실패하면 달력은 판정을 아예 빼고 '불러오지 못함' 한 줄을 띄운다.
+    """
+    raw_items = payload.get("items")
+    if not isinstance(raw_items, list):
+        raise ValueError("ERP input-days: items 가 배열이 아님")
+    items = []
+    for i, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            raise ValueError(f"ERP input-days: items[{i}] 가 객체가 아님")
+        jijung_no = item.get("지중no")
+        name = item.get("공사명")
+        day = item.get("날짜")
+        # 지중no 는 대시보드 일정(work_code)과 맞추는 열쇠라 비면 쓸 수 없다
+        if not isinstance(jijung_no, str) or not jijung_no.strip():
+            raise ValueError(f"ERP input-days: items[{i}].지중no 가 비었거나 문자열이 아님")
+        if not isinstance(name, str):
+            raise ValueError(f"ERP input-days: items[{i}].공사명 이 문자열이 아님")
+        # 요청 기간 밖 날짜도 모양이 틀린 것으로 본다 — 받은 기간이 요청과 다르면 다른 달의 칸이 칠해진다
+        if not isinstance(day, str) or not _DATE_RE.fullmatch(day) or not (date_from <= day <= date_to):
+            raise ValueError(f"ERP input-days: items[{i}].날짜 가 형식·기간 밖 ({day!r})")
+        items.append({"지중no": jijung_no.strip(), "공사명": name.strip(), "날짜": day})
+    return {"status": "success", "from": date_from, "to": date_to, "items": items}
+
+
+def _is_real_date(value: str) -> bool:
+    if not _DATE_RE.fullmatch(value):
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+@router.get("/input-days")
+async def get_input_days(date_from: str = Query("", alias="from"), date_to: str = Query("", alias="to"), _session=Depends(require_session)):
+    # 월간 계획표의 '나간 일정' 판정 재료. 기간 상한(62일)은 ERP 가 정하고 400 으로 돌려준다 — 규칙을 두 곳에 두지 않는다
+    date_from = (date_from or "").strip()
+    date_to = (date_to or "").strip()
+    if not _is_real_date(date_from) or not _is_real_date(date_to):
+        raise HTTPException(status_code=400, detail="from, to 는 YYYY-MM-DD 형식의 실제 날짜여야 합니다.")
+    if date_from > date_to:
+        raise HTTPException(status_code=400, detail="from 이 to 보다 늦습니다.")
+
+    url = (settings.ERP_INPUT_DAYS_URL or "").strip()
+    token = (settings.ERP_DASHBOARD_API_KEY or "").strip()
+    if not url or not token:
+        raise HTTPException(status_code=503, detail="ERP input-days API is not configured.")
+
+    try:
+        # timeout 5초: 달력이 이 응답을 일정과 함께 기다린다(저장·삭제 때마다 다시 부름) — ERP 가 멈춰도 달력은 5초 안에
+        # '불러오지 못함' 한 줄과 함께 그려진다. 다른 ERP 중계(10초)보다 짧게 둔 이유
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            response = await client.get(
+                url,
+                headers={"Authorization": f"Bearer {token}"},
+                params={"from": date_from, "to": date_to},
+            )
+        # ERP 400 = 요청한 기간이 잘못(62일 초과 등) — 요청한 쪽 잘못이라 그대로 400
+        if response.status_code == 400:
+            raise HTTPException(status_code=400, detail=_erp_error_text(response))
+        response.raise_for_status()
+        body = response.json()
+        if not isinstance(body, dict):
+            raise ValueError("ERP input-days API returned a non-object response.")
+        return _normalize_input_days(body, date_from, date_to)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("ERP input-days lookup failed (%s~%s): %s", date_from, date_to, exc)
+        raise HTTPException(status_code=503, detail="ERP input-days data is unavailable.")
 
 
 @router.get("/monthly-progress-config")
