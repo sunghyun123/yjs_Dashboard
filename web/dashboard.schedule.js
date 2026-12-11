@@ -287,6 +287,63 @@
         }
     }
 
+    // ── 나간 일정 판정 (2026-12-11 기획 §4-2) ──
+    // 판정: 공사 일정 (날짜, work_code) 와 같은 날 ERP 투입실적 (날짜, 지중no) 가 있으면 '나감'.
+    // 열쇠는 공사번호가 아니라 지중no(= work_code). null = 재료를 못 받아 판정하지 않음.
+    let inputDaySet = null;
+
+    function inputDayKey(code, dateKey) {
+        return `${String(code || '').trim()}|${dateKey}`;
+    }
+
+    async function fetchInputDays(start, end) {
+        const res = await fetch(`/api/erp/input-days?from=${encodeURIComponent(start)}&to=${encodeURIComponent(end)}`);
+        if (!res.ok) throw new Error(`input-days HTTP ${res.status}`);
+        const body = await res.json();
+        // 중계가 모양을 검사해 보내지만, items 가 배열이 아니면 '빈 목록'으로 읽지 않고 실패로 본다
+        if (!body || !Array.isArray(body.items)) throw new Error('input-days: items 가 배열이 아님');
+        return body.items;
+    }
+
+    function buildInputDaySet(items) {
+        return new Set(items.map((it) => inputDayKey(it['지중no'], it['날짜'])));
+    }
+
+    // 그날 그 지중No 의 '공사' 일정이 계획표에 없는 투입일 → 가상 카드(A안: 사후 등록도 계획으로 인정)
+    function buildUnplannedItems(items, rows) {
+        const planned = new Set(
+            rows
+                .filter((row) => isConstructionSchedule(row) && String(row.work_code || '').trim())
+                .map((row) => inputDayKey(row.work_code, row.date)),
+        );
+        return items
+            .filter((it) => !planned.has(inputDayKey(it['지중no'], it['날짜'])))
+            .map((it) => ({
+                __unplanned: true,
+                date: it['날짜'],
+                work_code: String(it['지중no'] || '').trim(),
+                task: it['공사명'],
+                category: '공사 일정',
+            }));
+    }
+
+    function isDoneSchedule(item) {
+        if (!inputDaySet || !isConstructionSchedule(item)) return false;
+        const code = String(item.work_code || '').trim();
+        return Boolean(code) && inputDaySet.has(inputDayKey(code, item.date));
+    }
+
+    function renderUnplannedItem(item) {
+        // data-id 가 없다 — 액션 패널·수정·삭제·사진이 붙을 자리가 없고, 클릭 핸들러도 이 카드는 건너뛴다
+        const taskLabel = escapeHtml(displayScheduleTaskTitle(item.task) || '공사명 미기재');
+        const workCode = escapeHtml(item.work_code);
+        return `
+                <div class="schedule-compact-item schedule-item-unplanned" title="계획표에 없는 날 ERP 투입실적이 있습니다">
+                    <div class="schedule-compact-task"><span class="schedule-task-head">${taskLabel}</span><span class="schedule-meta-badges"><span class="schedule-workcode-badge">${workCode}</span><span class="schedule-unplanned-badge">계획 외 작업</span></span></div>
+                </div>
+            `;
+    }
+
     let _loadSchedulesInflight = false;
     let _loadSchedulesPending = false;
     async function loadSchedules() {
@@ -303,14 +360,29 @@
 
         try {
             const url = `/api/schedules/today?range_start=${encodeURIComponent(monthlyRange.start)}&range_end=${encodeURIComponent(monthlyRange.end)}`;
-            const [response] = await Promise.all([
+            // 투입일 목록은 따로 settle — ERP 가 실패해도 달력은 그대로 그린다(판정만 빠지고 흔적 한 줄)
+            const [response, , inputDaysResult] = await Promise.all([
                 fetch(url),
                 refreshFieldStaffColors(),
+                fetchInputDays(monthlyRange.start, monthlyRange.end).then(
+                    (items) => ({ ok: true, items }),
+                    (error) => ({ ok: false, error }),
+                ),
             ]);
             const data = await response.json();
             const rows = Array.isArray(data.data) ? data.data : [];
+            // 가상 카드는 여기 넣지 않는다 — scheduleMap 은 수정·삭제·상세의 원본(id 가 있는 계획표 행)이다
             scheduleMap.clear();
             rows.forEach((item) => scheduleMap.set(String(item.id), item));
+
+            if (inputDaysResult.ok) {
+                inputDaySet = buildInputDaySet(inputDaysResult.items);
+            } else {
+                // 판정 재료가 없으면 판정을 하지 않는다: 빈 Set 이면 ✓ 0개 = '아무도 안 나갔다'와 화면이 같아진다
+                inputDaySet = null;
+                console.warn('ERP 투입실적 조회 실패 — 완료 표시를 뺍니다:', inputDaysResult.error);
+            }
+            const unplannedItems = inputDaysResult.ok ? buildUnplannedItems(inputDaysResult.items, rows) : [];
 
             const groupedData = rows.reduce((acc, item) => {
                 const dateKey = item.date || '날짜 미상';
@@ -321,6 +393,11 @@
             Object.keys(groupedData).forEach((dateKey) => {
                 groupedData[dateKey].sort(compareSchedulesForBoard);
             });
+            // 계획 외 작업은 그날 실제 일정 뒤에(정렬 후에 붙인다)
+            unplannedItems.forEach((item) => {
+                if (!groupedData[item.date]) groupedData[item.date] = [];
+                groupedData[item.date].push(item);
+            });
 
             const sortedDates = monthlyRange.dates;
 
@@ -330,7 +407,10 @@
                 ? renderMobileCalendar(sortedDates, groupedData, todayStr)
                 : renderDesktopCalendar(sortedDates, groupedData, todayStr);
 
-            board.innerHTML = boardHTML;
+            const inputDaysNotice = inputDaysResult.ok
+                ? ''
+                : '<div class="input-days-failed-notice" role="status">⚠ ERP 투입실적을 불러오지 못해 완료 표시(✓)와 계획 외 작업이 빠져 있습니다.</div>';
+            board.innerHTML = inputDaysNotice + boardHTML;
             restoreActiveScheduleCard(prevActiveScheduleId);
             restoreExpandedDayFoldKeys();
             updateLastSyncTime();
@@ -712,13 +792,16 @@
     }
 
     function renderCompactScheduleItem(item) {
+        if (item.__unplanned) return renderUnplannedItem(item);
         const catClass = compactCategoryClass(item.category);
         const detailLine = String(item.details || '').trim();
         const detailLines = detailLineCount(detailLine);
         const shiftType = applyDefaultShiftType(item.category || '', item.shift_type || '');
         const shiftClass = shiftBadgeClass(shiftType);
         const workCode = String(item.work_code || '').trim();
-        const taskLabel = `${escapeHtml(displayScheduleTaskTitle(item.task) || '공사명 미기재')}`;
+        const isDone = isDoneSchedule(item);
+        const doneMark = isDone ? '<span class="schedule-done-mark" title="이날 ERP 투입실적 있음">✓</span>' : '';
+        const taskLabel = `${doneMark}${escapeHtml(displayScheduleTaskTitle(item.task) || '공사명 미기재')}`;
         const badgeParts = [];
         const managerName = primaryPersonName(item.person || '');
         if (managerName) {
@@ -740,12 +823,13 @@
         const shiftCardClass = constructionShiftCardClass(item);
         const cardStyle = scheduleCardStyle(item);
         const photoPlanClass = isPhotoPlanPendingReview(item) ? ' schedule-item-photo-plan' : '';
+        const doneClass = isDone ? ' schedule-item-done' : '';
         const erpSummary = erpDataSummaryLine(item.erp_data);
         const detailModalBtn = detailLine && detailLines >= 3
             ? `<button type="button" class="btn btn-sm btn-outline-dark mt-1" onclick="event.stopPropagation(); openScheduleDetailModal('${item.id}')">상세 정보</button>`
             : '';
         return `
-                <div class="schedule-compact-item ${catClass} ${shiftCardClass}${photoPlanClass}" data-id="${item.id}" style="${cardStyle}">
+                <div class="schedule-compact-item ${catClass} ${shiftCardClass}${photoPlanClass}${doneClass}" data-id="${item.id}" style="${cardStyle}">
                     <div class="schedule-compact-task"><span class="schedule-task-head"><span class="schedule-category-dot ${catClass}"></span>${taskLabel}</span>${badgesHtml}</div>
                     ${erpSummary ? `<div class="schedule-compact-person" style="color:#2d5fa0;font-size:0.78rem;">📋 ${escapeHtml(erpSummary)}</div>` : ''}
                     ${scheduleViewOptions.showDetails && detailLine ? `<div class="schedule-compact-detail-preview">📝 ${escapeHtml(detailLine)}</div>` : ''}
@@ -982,7 +1066,7 @@
                 return;
             }
             const card = e.target.closest('.schedule-compact-item');
-            if (!card) return;
+            if (!card || card.classList.contains('schedule-item-unplanned')) return;
             if (e.target.closest('button') || e.target.closest('input') || e.target.closest('textarea') || e.target.closest('label')) return;
             document.querySelectorAll('.schedule-compact-item.active').forEach((el) => {
                 if (el !== card) el.classList.remove('active');

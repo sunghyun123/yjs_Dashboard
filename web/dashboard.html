@@ -1059,6 +1059,51 @@
             box-shadow: inset 0 0 0 1px var(--schedule-card-ring, #e1e8f1);
         }
 
+        /* 나간 일정(그날 ERP 투입실적 있음): 왼쪽 막대·배경은 담당자 색 그대로, 테두리만 초록.
+           선택자를 3칸으로 맞춰 바로 위 담당자 색 규칙(3칸)을 순서로 이긴다 */
+        .schedule-compact-item.cat-construction.schedule-item-done {
+            box-shadow: inset 0 0 0 2px #1f9d55;
+        }
+
+        .schedule-done-mark {
+            color: #1f9d55;
+            font-weight: 800;
+            margin-right: 3px;
+        }
+
+        /* 계획 외 작업(계획표에 없는 날의 투입실적): 계획표 행이 아님을 회색 점선으로 */
+        .schedule-compact-item.schedule-item-unplanned {
+            border: 1px dashed #9aa3ad;
+            border-left: 4px dashed #9aa3ad;
+            background: #f3f4f6;
+            box-shadow: none;
+            color: #4b5563;
+            cursor: default;
+        }
+
+        .schedule-unplanned-badge {
+            display: inline-block;
+            font-size: 0.66rem;
+            font-weight: 700;
+            border-radius: 4px;
+            padding: 2px 6px;
+            margin-left: 4px;
+            vertical-align: middle;
+            color: #4b5563;
+            background: #ffffff;
+            border: 1px dashed #9aa3ad;
+        }
+
+        .input-days-failed-notice {
+            margin-bottom: 8px;
+            padding: 6px 10px;
+            border-radius: 6px;
+            font-size: 0.8rem;
+            color: #8a5a00;
+            background: #fff7e0;
+            border: 1px solid #f0d28a;
+        }
+
         .schedule-compact-item .schedule-category-dot,
         .schedule-compact-item.cat-construction.construction-shift-night .schedule-category-dot.cat-construction {
             background: var(--schedule-card-border, #9cb6da);
@@ -2194,7 +2239,7 @@
     <script src="/dashboard.auth.js?v=20260429"></script>
     <script src="/dashboard.sidebar.js?v=20260429"></script>
     <script src="/dashboard.holidays.js?v=20260903"></script>
-    <script src="/dashboard.schedule.js?v=20260903"></script>
+    <script src="/dashboard.schedule.js?v=20261211"></script>
 </body>
 
 </html>
