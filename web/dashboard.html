@@ -1084,11 +1084,13 @@
             vertical-align: 0.05em;
         }
 
-        /* 계획 외 작업(계획표에 없는 날의 투입실적): 계획표 행이 아님을 회색 점선으로 */
+        /* 계획 외 작업(계획표에 없는 날의 투입실적): 계획표 행이 아님을 점선 + 사선 줄무늬로.
+           단색 배경은 담당자 없는 일정(#f8f9fc)과 구분이 안 됐고(2026-12-14 피드백), 담당자 색은 관리자가
+           아무 색이나 고를 수 있어 어떤 단색을 골라도 언젠가 겹친다 — 줄무늬는 단색 카드와 겹칠 수 없다 */
         .schedule-compact-item.schedule-item-unplanned {
-            border: 1px dashed #9aa3ad;
-            border-left: 4px dashed #9aa3ad;
-            background: #f3f4f6;
+            border: 1px dashed #6b7280;
+            border-left: 4px dashed #6b7280;
+            background: repeating-linear-gradient(135deg, #ffffff 0 6px, #e5e7eb 6px 12px);
             box-shadow: none;
             color: #4b5563;
             cursor: default;
